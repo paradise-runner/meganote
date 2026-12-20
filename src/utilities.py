@@ -1,19 +1,21 @@
+import difflib
+import logging
 import os
 import re
 from dataclasses import dataclass
-import difflib
+from typing import Optional, Sequence
+
+logger = logging.getLogger(__name__)
 
 
-def diff_percent(string1, string2):
-    """
-    Calculate the percentage of difference between two strings.
-    """
+def diff_percent(string1: str, string2: str) -> float:
+    """Return the similarity percentage between two strings."""
     seq_matcher = difflib.SequenceMatcher(None, string1, string2)
     diff_ratio = seq_matcher.ratio()
     return diff_ratio * 100
 
 
-def show_diff(string1, string2, display_percent=False):
+def show_diff(string1: str, string2: str, display_percent: bool = False) -> None:
     lines1 = string1.splitlines()
     lines2 = string2.splitlines()
 
@@ -34,32 +36,31 @@ def show_diff(string1, string2, display_percent=False):
         print(f"Similarity: {diff_percent(string1, string2):.2f}%")
 
 
-def clean_text(text, newline_replacement=True):
+def clean_text(text: str, newline_replacement: bool = True) -> str:
     text = text.lower()
     first_line = text.split("\n", 1)[0]
     if "extract" in first_line:
         # remove the first line if it contains "extract"
-        try:
-            text = text.split("\n", 1)[1]
-        except IndexError:
-            print(f"Text is likely a blank page: {text}")
+        parts = text.split("\n", 1)
+        if len(parts) == 1:
+            logger.warning("Text is likely a blank page: %s", text)
             text = ""
+        else:
+            text = parts[1]
 
-    # remove any extra spaces, new lines, or tabs
     if newline_replacement:
-        # remove all new lines and replace them with a space
         text = re.sub(r"\n+", " ", text)
 
-    text = re.sub(r"^\s+|\s+$", "", text)
-
-    # strip surrounding quotes from the text
+    text = text.strip()
     text = re.sub(r"^['\"”]|['\"”]$", "", text)
-
-    # strip out ```text and ``` from the text
     text = re.sub(r"^```text|```$", "", text)
+    text = text.strip()
 
-    # strip our any internal extra spaces
-    text = re.sub(r"\s+", " ", text)
+    if newline_replacement:
+        text = re.sub(r"\s+", " ", text)
+    else:
+        text = re.sub(r"[^\S\n]+", " ", text)
+        text = "\n".join(line.strip() for line in text.split("\n")).strip()
     return text
 
 
@@ -73,37 +74,32 @@ class ConversionArgs:
     policy: str = "strict"
 
 
-def normalize_file_name(file_name):
-    """
-    Normalize the file name by removing the extension and any trailing numbers.
-    """
-    # Remove the extension
-    base_name = os.path.splitext(file_name)[0]
-    # Remove trailing numbers
-    normalized_name = re.sub(r"_[0-9]+$", "", base_name)
-    # Remove the path
-    normalized_name = os.path.basename(normalized_name)
-    return normalized_name
+def normalize_file_name(file_name: str) -> str:
+    """Normalize a file name by removing the extension and any trailing page number."""
+    base_name = os.path.basename(os.path.splitext(file_name)[0])
+    # Keep YYYYMMDD_HHMMSS timestamps intact; only strip the optional page suffix.
+    timestamp_match = re.match(r"^((?:.*_)?\d{8}_\d{6})(?:_\d+)?$", base_name)
+    if timestamp_match:
+        return timestamp_match.group(1)
+    return re.sub(r"_[0-9]+$", "", base_name)
 
 
-def filter_out_unsynced_files(folder, synced_files):
-    found_files = []
+def filter_out_unsynced_files(
+    folder: str, synced_files: Optional[Sequence[str]] = None
+) -> list[str]:
+    found_files: list[str] = []
 
-    print(f"Searching for files in the {folder} folder...")
     for root, _, files in os.walk(folder):
         for file in files:
             found_files.append(os.path.join(root, file))
 
     if synced_files:
-        # Filter the files to only include the synced files regardless of the folder structure or extension (i.e. path/file.txt == other_path/file.png)
-        found_synced_files = [normalize_file_name(file) for file in synced_files]
-        files = [
+        # Match on normalized names so path/folder/page differences don't matter
+        found_synced_files = {normalize_file_name(file) for file in synced_files}
+        return [
             file
             for file in found_files
             if normalize_file_name(file) in found_synced_files
         ]
-    else:
-        # If no synced files, return all found files
-        files = found_files
 
-    return files
+    return found_files

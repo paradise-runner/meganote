@@ -1,33 +1,74 @@
 import argparse
-from src.supernote import (
-    refresh_local_from_supernote,
-    convert_notes_to_png,
+import logging
+from typing import Sequence
+
+from src.config import (
+    DEFAULT_IMAGE_LLM_MODEL,
     DEFAULT_SUPERNOTE_IP,
     DEFAULT_SUPERNOTE_PORT,
+    Settings,
 )
-
+from src.obsidian import sync_to_obsidian
+from src.supernote import (
+    convert_notes_to_png,
+    refresh_local_from_supernote,
+)
+from src.sync import process_synced_files_from_supernote
 from src.text_extraction import (
-    test_llm_image_eval,
+    ModelEvalResult,
     extract_text_from_images,
+    test_llm_image_eval,
 )
-from src.sync import (
-    process_synced_files_from_supernote,
-)
-from src.watch import (
-    watch_for_supernote,
-)
-from src.obsidian import (
-    sync_to_obsidian,
-)
+from src.utilities import show_diff
+from src.watch import watch_for_supernote
 
 
-def cli():
-    # Set up command-line argument parsing
+def print_eval_results(results: Sequence[ModelEvalResult], debug: bool = False) -> None:
+    for result in results:
+        if result.passed:
+            print(f"✅✅✅ {result.model_id} passed the test! ✅✅✅")
+        else:
+            print(f"❌❌❌ {result.model_id} failed the test! ❌❌❌")
+
+    print("\n")
+    for result in results:
+        if result.passed:
+            print(
+                f"✅ Model: {result.model_id} had a 100% similarity to the expected text."
+            )
+            continue
+        similarity = result.similarity
+        if similarity < 80:
+            emoji = "❌"
+        elif similarity < 90:
+            emoji = "⚠️"
+        elif similarity < 95:
+            emoji = "⚡"
+        elif similarity < 98:
+            emoji = "⭐"
+        else:
+            emoji = "🔍"
+        print(
+            f"{emoji} Model: {result.model_id} had a {similarity:.2f}% similarity to the expected text."
+        )
+        if debug:
+            show_diff(result.expected, result.actual)
+
+
+def parse_ignore_dirs(raw: str) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Process Supernote data and perform operations."
     )
     parser.add_argument(
-        "--fresh-data", action="store_true", help="Fetch fresh data from Supernote"
+        "--fresh-data",
+        action="store_true",
+        help="Fetch fresh data from Supernote",
     )
     parser.add_argument(
         "--operation",
@@ -50,7 +91,6 @@ def cli():
         \"watch\" will continuously monitor for Supernote and sync when available,
         \"obsidian\" will sync notes to an Obsidian vault, convert .txt files to markdown, and preserve folder structure.""",
     )
-
     parser.add_argument(
         "--file",
         type=str,
@@ -66,7 +106,7 @@ def cli():
     parser.add_argument(
         "--image-llm-model",
         type=str,
-        default="ollama/gemma3:12b",
+        default=DEFAULT_IMAGE_LLM_MODEL,
         help="LLM model for text extraction from images",
     )
     parser.add_argument(
@@ -79,7 +119,7 @@ def cli():
         "--supernote-port",
         type=int,
         default=DEFAULT_SUPERNOTE_PORT,
-        help=f"Port number for the Supernote device (default: {DEFAULT_SUPERNOTE_PORT})",
+        help=f"Port number of the Supernote device (default: {DEFAULT_SUPERNOTE_PORT})",
     )
     parser.add_argument(
         "--delay-hours",
@@ -105,22 +145,33 @@ def cli():
         default="Supernote",
         help="Name of the folder to create in the Obsidian vault for synced notes (default: 'Supernote')",
     )
-    args = parser.parse_args()
+    return parser
 
+
+def cli() -> None:
+    args = build_parser().parse_args()
+
+    settings = Settings(
+        image_llm_model=args.image_llm_model,
+        supernote_ip=args.supernote_ip,
+        supernote_port=args.supernote_port,
+        ignore_dirs=parse_ignore_dirs(args.ignore_dirs),
+        delay_hours=args.delay_hours,
+        check_interval=args.check_interval,
+    )
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+    )
+
+    synced_files: list[str] = []
     if args.fresh_data:
         if args.operation in ["sync", "pull"]:
             print(
                 "Syncing happens automatically on either sync or pull, no need to use --fresh-data."
             )
         else:
-            # walk the supernote device and get all the notes
-            ignore_dirs = args.ignore_dirs.split(",") if args.ignore_dirs else None
-            synced_files = refresh_local_from_supernote(
-                ip=args.supernote_ip, port=args.supernote_port, ignore_dirs=ignore_dirs
-            )
-    else:
-        # use the local data folder
-        synced_files = []
+            synced_files = refresh_local_from_supernote(settings)
 
     if args.file:
         synced_files = [args.file]
@@ -130,85 +181,47 @@ def cli():
         return
 
     if args.operation == "test-img":
-        # test the llm image evaluation across a set of llms
-        test_llm_image_eval(
-            test_text_file="test_text_file.txt",
-            eval_folder="llm_roundtable",
-            fresh_sn_data_fetch=False,
-            fresh_llm_data_fetch=True,
-            debug=True,
+        results = test_llm_image_eval(
+            settings,
+            image_eval_llms=[settings.image_llm_model],
         )
+        print_eval_results(results, debug=True)
     elif args.operation == "extract":
-        # extract text from the pngs using the llm
-        extract_text_from_images(
-            images_folder="images",
-            data_folder="data",
-            output_folder="notes",
-            image_eval_llm=args.image_llm_model,
-            synced_files=synced_files,
-        )
+        extract_text_from_images(settings, synced_files=synced_files)
     elif args.operation == "sync":
-        ignore_dirs = args.ignore_dirs.split(",") if args.ignore_dirs else None
-        process_synced_files_from_supernote(
-            data_folder="data",
-            images_folder="images",
-            image_llm_model=args.image_llm_model,
-            supernote_ip=args.supernote_ip,
-            supernote_port=args.supernote_port,
-            ignore_dirs=ignore_dirs,
-        )
+        process_synced_files_from_supernote(settings)
     elif args.operation == "pull":
-        # pull the files from the supernote
-        ignore_dirs = args.ignore_dirs.split(",") if args.ignore_dirs else None
-        synced_files = refresh_local_from_supernote(
-            data_folder="data",
-            images_folder="images",
-            ip=args.supernote_ip,
-            port=args.supernote_port,
-            ignore_dirs=ignore_dirs,
-        )
+        synced_files = refresh_local_from_supernote(settings)
         print(f"Pulled {len(synced_files)} files from the Supernote.")
     elif args.operation == "watch":
-        ignore_dirs = args.ignore_dirs.split(",") if args.ignore_dirs else None
         print(
-            f"Starting watch service for Supernote at {args.supernote_ip}:{args.supernote_port}"
+            f"Starting watch service for Supernote at {settings.supernote_ip}:{settings.supernote_port}"
         )
         print(
-            f"Sync delay set to {args.delay_hours} hours, check interval {args.check_interval} seconds"
+            f"Sync delay set to {settings.delay_hours} hours, check interval {settings.check_interval} seconds"
         )
-        watch_for_supernote(
-            data_folder="data",
-            images_folder="images",
-            image_llm_model=args.image_llm_model,
-            supernote_ip=args.supernote_ip,
-            supernote_port=args.supernote_port,
-            delay_hours=args.delay_hours,
-            check_interval=args.check_interval,
-            ignore_dirs=ignore_dirs,
-        )
+        watch_for_supernote(settings)
     elif args.operation == "note-to-png":
-        ignore_dirs = args.ignore_dirs.split(",") if args.ignore_dirs else None
         convert_notes_to_png(
-            input_folder="data",
-            output_folder="images",
+            input_folder=settings.data_folder,
+            output_folder=settings.images_folder,
             synced_files=synced_files,
-            # Note: This function doesn't currently use ignore_dirs in the implementation
-            # but we should be consistent in passing the parameter for future use
         )
     elif args.operation == "obsidian":
         if not args.obsidian_path:
             print("Error: --obsidian-path is required for the obsidian operation")
             return
-
-        sync_to_obsidian(
-            notes_folder="notes",
+        result = sync_to_obsidian(
+            notes_folder=settings.notes_folder,
             obsidian_path=args.obsidian_path,
             obsidian_folder=args.obsidian_folder,
             synced_files=synced_files,
         )
         print(
-            f"Notes synced to Obsidian vault at {args.obsidian_path}/{args.obsidian_folder}"
+            f"Synced {result.files_synced} notes to Obsidian vault at "
+            f"'{args.obsidian_path}/{args.obsidian_folder}'"
         )
+        print(f"Converted {result.txt_converted} text files to markdown format")
     else:
         print(f"Unknown operation: {args.operation}")
         raise ValueError(f"Unknown operation: {args.operation}")

@@ -1,67 +1,81 @@
+import concurrent.futures
+import hashlib
+import json
+import logging
 import os
 import re
-import json
-import requests
-import hashlib
 import shutil
-import concurrent.futures
+from typing import Any, Optional, Sequence
 
+import requests
 from supernotelib.cmds.supernote_tool import convert_to_png
 from supernotelib.parser import load_notebook
 
-from src.utilities import (
-    ConversionArgs,
-    filter_out_unsynced_files,
+from src.config import (
+    DEFAULT_HTTP_TIMEOUT_SECONDS,
+    DEFAULT_SUPERNOTE_IP,
+    DEFAULT_SUPERNOTE_PORT,
+    Settings,
 )
+from src.errors import ConversionError, DownloadError, SupernoteError
+from src.utilities import ConversionArgs, filter_out_unsynced_files
 
-# Default values - will be overridden by parameters
-DEFAULT_SUPERNOTE_IP = "192.168.1.139"
-DEFAULT_SUPERNOTE_PORT = 8089
+logger = logging.getLogger(__name__)
 
 
-def get_supernote_url(ip=DEFAULT_SUPERNOTE_IP, port=DEFAULT_SUPERNOTE_PORT):
+def get_supernote_url(
+    ip: str = DEFAULT_SUPERNOTE_IP, port: int = DEFAULT_SUPERNOTE_PORT
+) -> tuple[str, str]:
     supernote_ip_address = f"http://{ip}:{port}"
     supernote_root = "/Note"
     return supernote_ip_address, f"{supernote_ip_address}{supernote_root}"
 
 
-def get_supernote_json(response_text) -> dict:
-    # extract the json string from the notes text that follows `const json = '{...}'`
+def get_supernote_json(response_text: str) -> dict[str, Any]:
     pattern = r"const json = '({.*?})'"
     match = re.search(pattern, response_text)
-    if match:
-        json_string = match.group(1)
-        return json.loads(json_string)
-    else:
-        raise ValueError("No JSON string found in the response text.")
+    if not match:
+        raise SupernoteError("No JSON string found in the response text.")
+    try:
+        parsed = json.loads(match.group(1))
+    except json.JSONDecodeError as e:
+        raise SupernoteError(f"Invalid JSON in Supernote response: {e}") from e
+    if not isinstance(parsed, dict):
+        raise SupernoteError("Supernote response JSON is not an object.")
+    return parsed
 
 
-def get_supernote_data(url: str) -> dict:
-    # get the json data from the Supernote
-    request = {
-        "method": "get",
-        "url": url,
-        "headers": {"Content-Type": "application/json"},
-    }
-    response = requests.request(**request)
-
-    # check if the request was successful
-    if response.status_code == 200:
-        return get_supernote_json(response.text)
-    else:
-        print(
+def get_supernote_data(url: str) -> dict[str, Any]:
+    response = requests.get(
+        url,
+        headers={"Content-Type": "application/json"},
+        timeout=DEFAULT_HTTP_TIMEOUT_SECONDS,
+    )
+    if response.status_code != 200:
+        raise SupernoteError(
             f"Failed to get notes and folders: {response.status_code} - {response.text}"
         )
-        return {}
+    return get_supernote_json(response.text)
 
 
-def walk_folder(folder, notes, ip_address, ignore_dirs=None):
+def _get_file_list(folder_data: dict[str, Any]) -> list[dict[str, Any]]:
+    file_list = folder_data.get("fileList")
+    if not isinstance(file_list, list):
+        raise SupernoteError("Supernote response is missing a fileList.")
+    return file_list
+
+
+def walk_folder(
+    folder: dict[str, Any],
+    notes: list[dict[str, Any]],
+    ip_address: str,
+    ignore_dirs: Sequence[str] = (),
+) -> None:
     folder_data = get_supernote_data(f"{ip_address}/{folder['uri']}")
-    for obj in folder_data["fileList"]:
+    for obj in _get_file_list(folder_data):
         if obj["isDirectory"]:
-            # Skip this directory if it's in the ignore list
-            if ignore_dirs and obj["name"] in ignore_dirs:
-                print(f"Ignoring directory: {obj['name']}")
+            if obj["name"] in ignore_dirs:
+                logger.info("Ignoring directory: %s", obj["name"])
                 continue
             walk_folder(obj, notes, ip_address, ignore_dirs)
         else:
@@ -69,153 +83,134 @@ def walk_folder(folder, notes, ip_address, ignore_dirs=None):
 
 
 def walk_supernote(
-    ip=DEFAULT_SUPERNOTE_IP, port=DEFAULT_SUPERNOTE_PORT, ignore_dirs=None
-) -> list:
+    ip: str = DEFAULT_SUPERNOTE_IP,
+    port: int = DEFAULT_SUPERNOTE_PORT,
+    ignore_dirs: Sequence[str] = (),
+) -> list[dict[str, Any]]:
     ip_address, url = get_supernote_url(ip, port)
     root_data = get_supernote_data(url)
+    root_files = _get_file_list(root_data)
 
-    notes = [obj for obj in root_data["fileList"] if not obj["isDirectory"]]
-
+    notes = [obj for obj in root_files if not obj["isDirectory"]]
     folders = [
         obj
-        for obj in root_data["fileList"]
-        if obj["isDirectory"] and (not ignore_dirs or obj["name"] not in ignore_dirs)
+        for obj in root_files
+        if obj["isDirectory"] and obj["name"] not in ignore_dirs
     ]
 
-    # Walk through and each folder recursively and get all the notes
     for folder in folders:
-        print(f"Folder: {folder['name']}")
+        logger.info("Folder: %s", folder["name"])
         walk_folder(folder, notes, ip_address, ignore_dirs)
 
     return notes
 
 
-def download_file(url, file_path):
-    print(f"Downloading {url} to {file_path}")
-    # download the file from the url and save it to the file path
-    response = requests.get(url, stream=True)
-    if response.status_code == 200:
-        with open(file_path, "wb") as file:
-            for chunk in response.iter_content(chunk_size=8192):
-                file.write(chunk)
-        print(f"Downloaded {file_path}")
-    else:
-        print(f"Failed to download {url}: {response.status_code} - {response.text}")
+def download_file(url: str, file_path: str) -> None:
+    logger.info("Downloading %s to %s", url, file_path)
+    response = requests.get(url, stream=True, timeout=DEFAULT_HTTP_TIMEOUT_SECONDS)
+    if response.status_code != 200:
+        raise DownloadError(
+            f"Failed to download {url}: {response.status_code} - {response.text}"
+        )
+    with open(file_path, "wb") as file:
+        for chunk in response.iter_content(chunk_size=8192):
+            file.write(chunk)
 
 
-def calculate_sha256(file_path):
+def calculate_sha256(file_path: str) -> str:
     """Calculate the SHA256 checksum of a file."""
     sha256_hash = hashlib.sha256()
     with open(file_path, "rb") as f:
-        # Read and update hash in chunks to efficiently handle large files
         for byte_block in iter(lambda: f.read(4096), b""):
             sha256_hash.update(byte_block)
     return sha256_hash.hexdigest()
 
 
 def sync_notes_files(
-    notes, data_folder="data", ip=DEFAULT_SUPERNOTE_IP, port=DEFAULT_SUPERNOTE_PORT
-) -> list:
-    # Create the data folder if it doesn't exist
-    if not os.path.exists(data_folder):
-        os.makedirs(data_folder)
+    notes: Sequence[dict[str, Any]],
+    data_folder: str = "data",
+    ip: str = DEFAULT_SUPERNOTE_IP,
+    port: int = DEFAULT_SUPERNOTE_PORT,
+) -> list[str]:
+    os.makedirs(data_folder, exist_ok=True)
 
-    # Create a temporary folder for downloading
     tmp_folder = f"tmp_{data_folder}"
     if os.path.exists(tmp_folder):
         shutil.rmtree(tmp_folder)
     os.makedirs(tmp_folder)
 
-    # Get the Supernote URL with the provided IP and port
     _, url = get_supernote_url(ip, port)
+    downloaded_files: list[tuple[str, str]] = []
+    synced_files: list[str] = []
 
-    # Keep track of files that were downloaded
-    downloaded_files = []
+    try:
+        for note in notes:
+            note_uri = note["uri"].replace("/Note", "")
+            tmp_note_path = f"{tmp_folder}{note_uri}"
+            final_note_path = f"{data_folder}{note_uri}"
+            os.makedirs(os.path.dirname(tmp_note_path), exist_ok=True)
+            download_file(f"{url}{note_uri}", tmp_note_path)
+            downloaded_files.append((tmp_note_path, final_note_path))
 
-    # persist the notes from the supernote to the temp folder
-    for note in notes:
-        # remove the '/Note' from the uri
-        note_uri = note["uri"].replace("/Note", "")
-        tmp_note_path = f"{tmp_folder}{note_uri}"
-        final_note_path = f"{data_folder}{note_uri}"
-
-        # create each folder in the path
-        os.makedirs(os.path.dirname(tmp_note_path), exist_ok=True)
-
-        # download the note to temp folder
-        download_file(f"{url}{note_uri}", tmp_note_path)
-        downloaded_files.append((tmp_note_path, final_note_path))
-
-    synced_files = []
-
-    # Compare checksums and replace files if different
-    for tmp_path, final_path in downloaded_files:
-        if not os.path.exists(final_path):
-            # File doesn't exist in the final location, just move it
-            os.makedirs(os.path.dirname(final_path), exist_ok=True)
-            shutil.move(tmp_path, final_path)
-            print(f"New file added: {final_path}")
-            synced_files.append(final_path)
-        else:
-            # Compare checksums
-            tmp_checksum = calculate_sha256(tmp_path)
-            existing_checksum = calculate_sha256(final_path)
-
-            if tmp_checksum != existing_checksum:
-                # Files are different, replace the existing file
-                os.replace(tmp_path, final_path)
-                print(f"Updated file: {final_path}")
+        for tmp_path, final_path in downloaded_files:
+            if not os.path.exists(final_path):
+                os.makedirs(os.path.dirname(final_path), exist_ok=True)
+                shutil.move(tmp_path, final_path)
+                logger.info("New file added: %s", final_path)
                 synced_files.append(final_path)
             else:
-                # Files are identical, remove the temporary file
-                os.remove(tmp_path)
-                print(f"File unchanged: {final_path}")
-
-    # Clean up the temporary directory
-    if os.path.exists(tmp_folder):
-        shutil.rmtree(tmp_folder)
+                tmp_checksum = calculate_sha256(tmp_path)
+                existing_checksum = calculate_sha256(final_path)
+                if tmp_checksum != existing_checksum:
+                    os.replace(tmp_path, final_path)
+                    logger.info("Updated file: %s", final_path)
+                    synced_files.append(final_path)
+                else:
+                    os.remove(tmp_path)
+                    logger.info("File unchanged: %s", final_path)
+    finally:
+        if os.path.exists(tmp_folder):
+            shutil.rmtree(tmp_folder)
 
     return synced_files
 
 
-def convert_single_note_to_png(note_file, output_folder):
-    """Convert a single note file to PNG."""
+def convert_single_note_to_png(note_file: str, output_folder: str) -> None:
+    """Convert a single note file to PNG, raising ConversionError on failure."""
+    base_name = os.path.splitext(os.path.basename(note_file))[0]
+    output_file = os.path.join(output_folder, f"{base_name}.png")
+    args = ConversionArgs(
+        input=note_file,
+        output=output_file,
+        number=0,
+        all=True,
+        exclude_background=False,
+    )
     try:
-        base_name = os.path.splitext(os.path.basename(note_file))[0]
-        output_file = os.path.join(output_folder, f"{base_name}.png")
-
-        args = ConversionArgs(
-            input=note_file,
-            output=output_file,
-            number=0,  # Convert first page by default
-            all=True,  # Set to True if you want to convert all pages
-            exclude_background=False,  # Set to True if you want transparent background
-        )
-
         notebook = load_notebook(args.input, policy=args.policy)
         convert_to_png(args, notebook, palette=None)
-        return f"Successfully converted {note_file} to PNG"
     except Exception as e:
-        return f"Error converting {note_file}: {str(e)}"
+        raise ConversionError(f"Error converting {note_file}: {e}") from e
 
 
-def convert_notes_to_png(input_folder="data", output_folder="images", synced_files=[]):
+def convert_notes_to_png(
+    input_folder: str = "data",
+    output_folder: str = "images",
+    synced_files: Optional[Sequence[str]] = None,
+) -> list[str]:
     notes_files = filter_out_unsynced_files(
         folder=input_folder,
         synced_files=synced_files,
     )
+    if not notes_files:
+        return []
 
-    # Create an images folder if it doesn't exist
-    if not os.path.exists(output_folder):
-        print(f"Creating output folder: {output_folder}")
-        os.makedirs(output_folder)
+    os.makedirs(output_folder, exist_ok=True)
 
-    # Use ThreadPoolExecutor to process conversions in parallel
-    # Set max_workers to a reasonable number based on CPU cores
-    max_workers = min(len(notes_files), os.cpu_count())
+    converted: list[str] = []
+    max_workers = min(len(notes_files), os.cpu_count() or 1)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        # Create a dictionary of futures to file names for status tracking
         future_to_note = {
             executor.submit(
                 convert_single_note_to_png, note_file, output_folder
@@ -223,34 +218,33 @@ def convert_notes_to_png(input_folder="data", output_folder="images", synced_fil
             for note_file in notes_files
         }
 
-        # Process results as they complete
         for future in concurrent.futures.as_completed(future_to_note):
             note_file = future_to_note[future]
             try:
-                result = future.result()
-                print(result)
-            except Exception as e:
-                print(f"Failed to convert {note_file}: {str(e)}")
+                future.result()
+                converted.append(note_file)
+                logger.info("Successfully converted %s to PNG", note_file)
+            except Exception:
+                logger.exception("Failed to convert %s", note_file)
+
+    return converted
 
 
-def refresh_local_from_supernote(
-    data_folder="data",
-    images_folder="images",
-    ip=DEFAULT_SUPERNOTE_IP,
-    port=DEFAULT_SUPERNOTE_PORT,
-    ignore_dirs=None,
-) -> list:
-    # find out what exists on the supernote
-    notes_data = walk_supernote(ip=ip, port=port, ignore_dirs=ignore_dirs)
-
-    # sync the notes to the data folder
+def refresh_local_from_supernote(settings: Settings) -> list[str]:
+    notes_data = walk_supernote(
+        ip=settings.supernote_ip,
+        port=settings.supernote_port,
+        ignore_dirs=settings.ignore_dirs,
+    )
     synced_files = sync_notes_files(
-        notes_data, data_folder=data_folder, ip=ip, port=port
+        notes_data,
+        data_folder=settings.data_folder,
+        ip=settings.supernote_ip,
+        port=settings.supernote_port,
     )
-
-    # convert the notes to pngs for ingesting
     convert_notes_to_png(
-        input_folder=data_folder, output_folder=images_folder, synced_files=synced_files
+        input_folder=settings.data_folder,
+        output_folder=settings.images_folder,
+        synced_files=synced_files,
     )
-
     return synced_files

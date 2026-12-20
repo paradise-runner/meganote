@@ -1,83 +1,69 @@
+import logging
 import time
-from typing import Optional, List
+from typing import Any, Optional, Sequence
 
 import llm
+from llm.errors import NeedsKeyException
 from llm.models import Attachment, Model
+from llm_ollama import Ollama
+
+from src.config import DEFAULT_RATE_LIMIT_DELAY_SECONDS
+from src.deepseek_llm import DeepSeekChat, register_deepseek
+from src.errors import ModelError
+
+logger = logging.getLogger(__name__)
+
+register_deepseek()
+
+
+def model_rate_limit_delay(model: Model) -> int:
+    """Seconds to wait before each image call for this model's provider."""
+    if isinstance(model, (Ollama, DeepSeekChat)):
+        return 0
+    return DEFAULT_RATE_LIMIT_DELAY_SECONDS
 
 
 def get_llm_model(model_id: str) -> Model:
-    """
-    Centralized function to get an LLM model by ID.
-
-    Args:
-        model_id: The model identifier string
-
-    Returns:
-        Model: The LLM model instance
-
-    Raises:
-        ValueError: If the model_id is not found or invalid
-    """
+    """Return the LLM model registered under model_id."""
     try:
         return llm.get_model(model_id)
     except Exception as e:
-        raise ValueError(f"Failed to load model '{model_id}': {e}")
+        raise ModelError(f"Failed to load model '{model_id}': {e}") from e
 
 
 def call_llm_with_retry(
     model: Model,
     prompt: str,
-    attachments: Optional[List[Attachment]] = None,
-    schema: Optional[dict] = None,
+    attachments: Optional[Sequence[Attachment]] = None,
+    schema: Optional[dict[str, Any]] = None,
     max_retries: int = 2,
     retry_delay: int = 45,
 ) -> str:
-    """
-    Centralized function to call LLM with retry logic and rate limiting.
-
-    Args:
-        model: The LLM model to use
-        prompt: The prompt text
-        attachments: Optional list of attachments (for image processing)
-        schema: Optional schema for structured output
-        max_retries: Maximum number of retry attempts
-        retry_delay: Delay in seconds between retries
-
-    Returns:
-        str: The model's response text
-
-    Raises:
-        Exception: If all retry attempts fail
-    """
-    # Check if rate limiting is needed (non-ollama models)
-    requires_rate_limit = "ollama" not in str(model).lower()
-
+    """Call the model, retrying transient failures."""
     for attempt in range(max_retries + 1):
         try:
-            # Add rate limiting delay for non-ollama models
-            if requires_rate_limit and attempt > 0:
-                time.sleep(30)
-            # Make the LLM call
             if schema:
                 response = model.prompt(prompt, schema=schema)
             elif attachments:
-                response = model.prompt(prompt, attachments=attachments)
+                response = model.prompt(prompt, attachments=list(attachments))
             else:
                 response = model.prompt(prompt)
-
-            return response.text()
-
+            return str(response.text())
+        except NeedsKeyException:
+            raise
         except Exception as e:
             if attempt < max_retries:
-                print(
-                    f"LLM call failed (attempt {attempt + 1}), retrying in {retry_delay}s: {e}"
+                logger.warning(
+                    "LLM call failed (attempt %s), retrying in %ss: %s",
+                    attempt + 1,
+                    retry_delay,
+                    e,
                 )
                 time.sleep(retry_delay)
                 continue
-            else:
-                raise e
+            raise
 
-    raise Exception("LLM call failed after all retry attempts.")
+    raise ModelError("LLM call failed after all retry attempts.")
 
 
 def extract_text_from_image(
@@ -85,17 +71,7 @@ def extract_text_from_image(
     image_path: str,
     prompt: str = "extract text from the handwriting and only return the text",
 ) -> str:
-    """
-    Centralized function for text extraction from images.
-
-    Args:
-        model_id: The LLM model ID to use for extraction
-        image_path: Path to the image file
-        prompt: The prompt for extraction (optional)
-
-    Returns:
-        str: Extracted text from the image
-    """
+    """Extract text from an image with the given model."""
     model = get_llm_model(model_id)
     attachments = [Attachment(path=image_path)]
 

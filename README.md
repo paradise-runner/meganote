@@ -96,7 +96,7 @@ The tool offers several command-line options for different operations:
 - `--file`: Specify a single file to process (useful for testing)
 - `--supernote-ip`: Specify your Supernote's IP address (default: 192.168.1.139)
 - `--supernote-port`: Specify your Supernote's port number (default: 8089)
-- `--image-llm-model`: Specify the LLM model for text extraction (default: gemma3:12b)
+- `--image-llm-model`: Specify the LLM model for text extraction (default: deepseek-flash)
 - `--ignore-dirs`: Comma-separated list of directories to ignore (default: "Work")
 - `--delay-hours`: Hours to wait between sync operations in watch mode (default: 1.0)
 - `--check-interval`: Seconds between checking for Supernote availability in watch mode (default: 60)

@@ -1,35 +1,9 @@
-from src.supernote import (
-    refresh_local_from_supernote,
-    DEFAULT_SUPERNOTE_IP,
-    DEFAULT_SUPERNOTE_PORT,
-)
-from src.text_extraction import (
-    extract_text_from_images,
-)
+from src.config import Settings
+from src.supernote import refresh_local_from_supernote
+from src.text_extraction import extract_text_from_images
 
 
-def process_synced_files_from_supernote(
-    data_folder="data",
-    images_folder="images",
-    image_llm_model="ollama/gemma3:12b",
-    supernote_ip=DEFAULT_SUPERNOTE_IP,
-    supernote_port=DEFAULT_SUPERNOTE_PORT,
-    ignore_dirs=None,
-) -> list:
-    synced_files = refresh_local_from_supernote(
-        data_folder=data_folder,
-        images_folder=images_folder,
-        ip=supernote_ip,
-        port=supernote_port,
-        ignore_dirs=ignore_dirs,
-    )
-
-    extract_text_from_images(
-        images_folder=images_folder,
-        data_folder=data_folder,
-        output_folder="notes",
-        image_eval_llm=image_llm_model,
-        synced_files=synced_files,
-    )
-
-    return synced_files  # Return synced files list to caller
+def process_synced_files_from_supernote(settings: Settings) -> list[str]:
+    synced_files = refresh_local_from_supernote(settings)
+    extract_text_from_images(settings, synced_files=synced_files)
+    return synced_files
