@@ -22,8 +22,8 @@ MegaNote is a Python utility that syncs handwritten notes from Supernote devices
 - **Sync to Obsidian**: `uv run main.py --operation obsidian --obsidian-path /path/to/vault`
 
 ### Model Configuration
-- **Default image extraction model**: `gemma3:12b` (requires ~16GB RAM/VRAM)
-- **Alternative smaller model**: `gemma3:4b` (requires ~8GB VRAM)
+- **Default image extraction model**: `deepseek-flash` (DeepSeek API, requires `DEEPSEEK_API_KEY` or `llm keys set deepseek`)
+- **Local alternative**: `gemma3:12b` (requires ~16GB RAM/VRAM) or `gemma3:4b` (~8GB VRAM)
 - **Override model**: `--image-llm-model MODEL_NAME`
 
 ## Architecture

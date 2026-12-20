@@ -19,15 +19,15 @@ MegaNote is a utility that syncs handwritten notes from your Supernote device an
 
 - Hardware and Software Requirements
    - Supernote device (A5X, A6X, A6X Pro, or A6X Pro 2)
-   - A minimum of M1 Mac with 16GB of ram, or a Windows/Linux computer with a GPU with at least 16GB of VRAM for defaults  
-      - Note: You can change gemma3:12b to gemma3:4b in the command line options to use a smaller model that only requires 8GB of VRAM
+   - Default extraction uses the DeepSeek API (`deepseek-flash`), so no GPU is required
+      - For local extraction, use `--image-llm-model gemma3:12b` (requires ~16GB RAM/VRAM) or `gemma3:4b` (~8GB VRAM)
 - `uv` (Ultraviolet) package manager
 - Network connectivity between your computer and Supernote
 
 
 ### Cost 💸 
-- As configured, this tool costs no money to run. 
-   - Ollama models can be run locally on a Mac with M1 with 16GB of RAM
+- Default configuration uses the DeepSeek API and bills per token.
+   - Ollama models can be run locally for free (e.g. `--image-llm-model gemma3:12b`).
 
 ## 🚀 Installation
 
@@ -63,11 +63,17 @@ MegaNote is a utility that syncs handwritten notes from your Supernote device an
 
 5. Configure your LLM API access:
 
+   **For DeepSeek (default):**
+   ```
+   export DEEPSEEK_API_KEY=...
+   # or store it in llm's key store:
+   uv run llm keys set deepseek
+   ```
+
    **For Ollama models:**
    ```
    # Ensure Ollama is installed (https://ollama.com/)
-   # Pull models you want to use (defaults below)
-   ollama pull qwen2.5:3b
+   # Pull models you want to use
    ollama pull gemma3:12b
    ```
 
@@ -100,6 +106,8 @@ The tool offers several command-line options for different operations:
 - `--ignore-dirs`: Comma-separated list of directories to ignore (default: "Work")
 - `--delay-hours`: Hours to wait between sync operations in watch mode (default: 1.0)
 - `--check-interval`: Seconds between checking for Supernote availability in watch mode (default: 60)
+- `--obsidian-path`: Sync notes into this Obsidian vault (also auto-exports after `sync` and `watch`)
+- `--obsidian-folder`: Folder inside the Obsidian vault (default: "Supernote")
 
 ### 📋 Common Usage Examples
 
@@ -159,8 +167,8 @@ Output files will be stored in the following directories:
 | Model Name | Text Extraction Quality |
 |-----------|-------------------------|
 | gemini-2.5-pro-exp-03-25 | 100% |
-| ollama/gemma3:12b | 94.46% |
-| ollama/gemma3:4b | 94.02% |
-| ollama/llama3.2-vision:11b | 4.35% |
+| gemma3:12b | 94.46% |
+| gemma3:4b | 94.02% |
+| llama3.2-vision:11b | 4.35% |
 | openrouter/qwen/qwen2.5-vl-32b-instruct:free | 61.83% |
 | openrouter/qwen/qwen2.5-vl-72b-instruct:free | 100% |

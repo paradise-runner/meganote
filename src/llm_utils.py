@@ -6,6 +6,7 @@ import llm
 from llm.errors import NeedsKeyException
 from llm.models import Attachment, Model
 from llm_ollama import Ollama
+from openai import APIConnectionError, APIStatusError
 
 from src.config import DEFAULT_RATE_LIMIT_DELAY_SECONDS
 from src.deepseek_llm import DeepSeekChat, register_deepseek
@@ -31,6 +32,16 @@ def get_llm_model(model_id: str) -> Model:
         raise ModelError(f"Failed to load model '{model_id}': {e}") from e
 
 
+def _is_retryable(error: Exception) -> bool:
+    if isinstance(error, NeedsKeyException):
+        return False
+    if isinstance(error, APIConnectionError):
+        return True
+    if isinstance(error, APIStatusError):
+        return error.status_code in (408, 409, 429) or error.status_code >= 500
+    return True
+
+
 def call_llm_with_retry(
     model: Model,
     prompt: str,
@@ -42,26 +53,23 @@ def call_llm_with_retry(
     """Call the model, retrying transient failures."""
     for attempt in range(max_retries + 1):
         try:
+            call_kwargs: dict[str, Any] = {}
             if schema:
-                response = model.prompt(prompt, schema=schema)
-            elif attachments:
-                response = model.prompt(prompt, attachments=list(attachments))
-            else:
-                response = model.prompt(prompt)
+                call_kwargs["schema"] = schema
+            if attachments:
+                call_kwargs["attachments"] = list(attachments)
+            response = model.prompt(prompt, **call_kwargs)
             return str(response.text())
-        except NeedsKeyException:
-            raise
         except Exception as e:
-            if attempt < max_retries:
-                logger.warning(
-                    "LLM call failed (attempt %s), retrying in %ss: %s",
-                    attempt + 1,
-                    retry_delay,
-                    e,
-                )
-                time.sleep(retry_delay)
-                continue
-            raise
+            if attempt >= max_retries or not _is_retryable(e):
+                raise
+            logger.warning(
+                "LLM call failed (attempt %s), retrying in %ss: %s",
+                attempt + 1,
+                retry_delay,
+                e,
+            )
+            time.sleep(retry_delay)
 
     raise ModelError("LLM call failed after all retry attempts.")
 

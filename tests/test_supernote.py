@@ -51,3 +51,34 @@ def test_sync_notes_files_adds_updates_and_skips_unchanged(
     changed = supernote.sync_notes_files(notes, data_folder="data")
     assert changed == ["data/Folder/note.note"]
     assert (tmp_path / "data/Folder/note.note").read_bytes() == b"v2"
+
+
+def test_sync_notes_files_rejects_unsafe_uri(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(supernote, "download_file", lambda url, path: None)
+    with pytest.raises(SupernoteError):
+        supernote.sync_notes_files([{"uri": "/Note/../evil.note"}], data_folder="data")
+
+
+def test_sync_notes_files_skips_failed_download_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.errors import DownloadError
+
+    monkeypatch.chdir(tmp_path)
+
+    def fake_download(url: str, file_path: str) -> None:
+        if "bad.note" in url:
+            raise DownloadError("boom")
+        Path(file_path).write_bytes(b"good")
+
+    monkeypatch.setattr(supernote, "download_file", fake_download)
+    notes = [
+        {"uri": "/Note/Folder/good.note"},
+        {"uri": "/Note/Folder/bad.note"},
+    ]
+    synced = supernote.sync_notes_files(notes, data_folder="data")
+    assert synced == ["data/Folder/good.note"]
+    assert not (tmp_path / "data/Folder/bad.note").exists()

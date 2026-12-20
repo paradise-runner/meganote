@@ -1,6 +1,6 @@
 import argparse
 import logging
-from typing import Sequence
+from typing import Optional, Sequence
 
 from src.config import (
     DEFAULT_IMAGE_LLM_MODEL,
@@ -8,7 +8,7 @@ from src.config import (
     DEFAULT_SUPERNOTE_PORT,
     Settings,
 )
-from src.obsidian import sync_to_obsidian
+from src.obsidian import export_notes_to_obsidian
 from src.supernote import (
     convert_notes_to_png,
     refresh_local_from_supernote,
@@ -158,13 +158,15 @@ def cli() -> None:
         ignore_dirs=parse_ignore_dirs(args.ignore_dirs),
         delay_hours=args.delay_hours,
         check_interval=args.check_interval,
+        obsidian_path=args.obsidian_path,
+        obsidian_folder=args.obsidian_folder,
     )
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
     )
 
-    synced_files: list[str] = []
+    synced_files: Optional[list[str]] = None
     if args.fresh_data:
         if args.operation in ["sync", "pull"]:
             print(
@@ -184,12 +186,19 @@ def cli() -> None:
         results = test_llm_image_eval(
             settings,
             image_eval_llms=[settings.image_llm_model],
+            test_image=args.file or None,
         )
         print_eval_results(results, debug=True)
     elif args.operation == "extract":
         extract_text_from_images(settings, synced_files=synced_files)
     elif args.operation == "sync":
-        process_synced_files_from_supernote(settings)
+        synced_files = process_synced_files_from_supernote(settings)
+        if settings.obsidian_path:
+            result = export_notes_to_obsidian(settings, synced_files)
+            print(
+                f"Synced {result.files_synced} notes to Obsidian vault at "
+                f"'{settings.obsidian_path}/{settings.obsidian_folder}'"
+            )
     elif args.operation == "pull":
         synced_files = refresh_local_from_supernote(settings)
         print(f"Pulled {len(synced_files)} files from the Supernote.")
@@ -208,18 +217,13 @@ def cli() -> None:
             synced_files=synced_files,
         )
     elif args.operation == "obsidian":
-        if not args.obsidian_path:
+        if not settings.obsidian_path:
             print("Error: --obsidian-path is required for the obsidian operation")
             return
-        result = sync_to_obsidian(
-            notes_folder=settings.notes_folder,
-            obsidian_path=args.obsidian_path,
-            obsidian_folder=args.obsidian_folder,
-            synced_files=synced_files,
-        )
+        result = export_notes_to_obsidian(settings, synced_files)
         print(
             f"Synced {result.files_synced} notes to Obsidian vault at "
-            f"'{args.obsidian_path}/{args.obsidian_folder}'"
+            f"'{settings.obsidian_path}/{settings.obsidian_folder}'"
         )
         print(f"Converted {result.txt_converted} text files to markdown format")
     else:

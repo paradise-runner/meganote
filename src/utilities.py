@@ -8,7 +8,7 @@ from typing import Optional, Sequence
 logger = logging.getLogger(__name__)
 
 
-def diff_percent(string1: str, string2: str) -> float:
+def similarity_percent(string1: str, string2: str) -> float:
     """Return the similarity percentage between two strings."""
     seq_matcher = difflib.SequenceMatcher(None, string1, string2)
     diff_ratio = seq_matcher.ratio()
@@ -33,7 +33,7 @@ def show_diff(string1: str, string2: str, display_percent: bool = False) -> None
             print(line)
 
     if display_percent:
-        print(f"Similarity: {diff_percent(string1, string2):.2f}%")
+        print(f"Similarity: {similarity_percent(string1, string2):.2f}%")
 
 
 def clean_text(text: str, newline_replacement: bool = True) -> str:
@@ -84,8 +84,20 @@ def normalize_file_name(file_name: str) -> str:
     return re.sub(r"_[0-9]+$", "", base_name)
 
 
+def relative_match_key(path: str, root: str) -> str:
+    """Return a folder-preserving key with page suffix and extension stripped."""
+    rel_path = os.path.relpath(path, root)
+    rel_dir, name = os.path.split(rel_path)
+    normalized = normalize_file_name(name)
+    if rel_dir in ("", "."):
+        return normalized
+    return os.path.normpath(os.path.join(rel_dir, normalized))
+
+
 def filter_out_unsynced_files(
-    folder: str, synced_files: Optional[Sequence[str]] = None
+    folder: str,
+    synced_files: Optional[Sequence[str]] = None,
+    synced_root: Optional[str] = None,
 ) -> list[str]:
     found_files: list[str] = []
 
@@ -93,8 +105,10 @@ def filter_out_unsynced_files(
         for file in files:
             found_files.append(os.path.join(root, file))
 
-    if synced_files:
-        # Match on normalized names so path/folder/page differences don't matter
+    if synced_files is None:
+        return found_files
+
+    if synced_root is None:
         found_synced_files = {normalize_file_name(file) for file in synced_files}
         return [
             file
@@ -102,4 +116,7 @@ def filter_out_unsynced_files(
             if normalize_file_name(file) in found_synced_files
         ]
 
-    return found_files
+    synced_keys = {relative_match_key(file, synced_root) for file in synced_files}
+    return [
+        file for file in found_files if relative_match_key(file, folder) in synced_keys
+    ]

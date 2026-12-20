@@ -2,7 +2,7 @@ from pathlib import Path
 
 from src.utilities import (
     clean_text,
-    diff_percent,
+    similarity_percent,
     filter_out_unsynced_files,
     normalize_file_name,
 )
@@ -52,6 +52,31 @@ def test_filter_out_unsynced_files_matches_page_and_folder(tmp_path: Path) -> No
     }
 
 
-def test_diff_percent_returns_similarity() -> None:
-    assert diff_percent("abc", "abc") == 100.0
-    assert diff_percent("abc", "xyz") < 100.0
+def test_similarity_percent_returns_similarity() -> None:
+    assert similarity_percent("abc", "abc") == 100.0
+    assert similarity_percent("abc", "xyz") < 100.0
+
+
+def test_filter_out_unsynced_files_empty_list_matches_nothing(tmp_path: Path) -> None:
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "page_0.png").write_bytes(b"0")
+    assert filter_out_unsynced_files(str(images), synced_files=[]) == []
+    assert len(filter_out_unsynced_files(str(images), synced_files=None)) == 1
+
+
+def test_filter_out_unsynced_files_preserves_folders_with_root(tmp_path: Path) -> None:
+    images = tmp_path / "images"
+    data = tmp_path / "data"
+    for folder in ("A", "B"):
+        (images / folder).mkdir(parents=True)
+        (data / folder).mkdir(parents=True)
+        (images / folder / "note_0.png").write_bytes(b"png")
+        (data / folder / "note.note").write_bytes(b"note")
+
+    synced = filter_out_unsynced_files(
+        str(images),
+        synced_files=[str(data / "B" / "note.note")],
+        synced_root=str(data),
+    )
+    assert [Path(p).relative_to(images).as_posix() for p in synced] == ["B/note_0.png"]

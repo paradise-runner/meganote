@@ -70,3 +70,26 @@ def test_sync_to_obsidian_requires_existing_notes_folder(tmp_path: Path) -> None
     vault.mkdir()
     with pytest.raises(FileNotFoundError):
         sync_to_obsidian(str(tmp_path / "missing"), str(vault))
+
+
+def test_sync_to_obsidian_preserves_folders_when_root_given(tmp_path: Path) -> None:
+    notes = tmp_path / "notes"
+    data = tmp_path / "data"
+    for folder in ("A", "B"):
+        (notes / folder).mkdir(parents=True)
+        (data / folder).mkdir(parents=True)
+        (notes / folder / "note_0.txt").write_text(folder)
+        (data / folder / "note.note").write_bytes(b"note")
+    vault = tmp_path / "vault"
+    vault.mkdir()
+
+    result = sync_to_obsidian(
+        notes_folder=str(notes),
+        obsidian_path=str(vault),
+        synced_files=[str(data / "B" / "note.note")],
+        synced_root=str(data),
+    )
+
+    assert result.files_synced == 1
+    assert (vault / "Supernote" / "B" / "note_0.md").read_text() == "B"
+    assert not (vault / "Supernote" / "A").exists()

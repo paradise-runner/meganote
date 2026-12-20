@@ -105,6 +105,16 @@ def walk_supernote(
     return notes
 
 
+def _safe_join(root: str, relative_path: str) -> str:
+    relative = relative_path.lstrip("/")
+    candidate = os.path.normpath(os.path.join(root, relative))
+    root_abs = os.path.abspath(root)
+    candidate_abs = os.path.abspath(candidate)
+    if os.path.commonpath([root_abs, candidate_abs]) != root_abs:
+        raise SupernoteError(f"Unsafe note path from device: {relative_path}")
+    return candidate
+
+
 def download_file(url: str, file_path: str) -> None:
     logger.info("Downloading %s to %s", url, file_path)
     response = requests.get(url, stream=True, timeout=DEFAULT_HTTP_TIMEOUT_SECONDS)
@@ -146,10 +156,14 @@ def sync_notes_files(
     try:
         for note in notes:
             note_uri = note["uri"].replace("/Note", "")
-            tmp_note_path = f"{tmp_folder}{note_uri}"
-            final_note_path = f"{data_folder}{note_uri}"
+            tmp_note_path = _safe_join(tmp_folder, note_uri)
+            final_note_path = _safe_join(data_folder, note_uri)
             os.makedirs(os.path.dirname(tmp_note_path), exist_ok=True)
-            download_file(f"{url}{note_uri}", tmp_note_path)
+            try:
+                download_file(f"{url}{note_uri}", tmp_note_path)
+            except DownloadError:
+                logger.exception("Skipping %s after download failure", note_uri)
+                continue
             downloaded_files.append((tmp_note_path, final_note_path))
 
         for tmp_path, final_path in downloaded_files:
@@ -177,6 +191,7 @@ def sync_notes_files(
 
 def convert_single_note_to_png(note_file: str, output_folder: str) -> None:
     """Convert a single note file to PNG, raising ConversionError on failure."""
+    os.makedirs(output_folder, exist_ok=True)
     base_name = os.path.splitext(os.path.basename(note_file))[0]
     output_file = os.path.join(output_folder, f"{base_name}.png")
     args = ConversionArgs(
@@ -201,6 +216,7 @@ def convert_notes_to_png(
     notes_files = filter_out_unsynced_files(
         folder=input_folder,
         synced_files=synced_files,
+        synced_root=input_folder,
     )
     if not notes_files:
         return []
@@ -211,12 +227,16 @@ def convert_notes_to_png(
     max_workers = min(len(notes_files), os.cpu_count() or 1)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_note = {
-            executor.submit(
-                convert_single_note_to_png, note_file, output_folder
-            ): note_file
-            for note_file in notes_files
-        }
+        future_to_note = {}
+        for note_file in notes_files:
+            rel_dir = os.path.dirname(os.path.relpath(note_file, input_folder))
+            out_dir = (
+                os.path.join(output_folder, rel_dir)
+                if rel_dir not in ("", ".")
+                else output_folder
+            )
+            future = executor.submit(convert_single_note_to_png, note_file, out_dir)
+            future_to_note[future] = note_file
 
         for future in concurrent.futures.as_completed(future_to_note):
             note_file = future_to_note[future]

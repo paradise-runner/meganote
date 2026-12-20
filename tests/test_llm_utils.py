@@ -60,3 +60,33 @@ def test_call_llm_with_retry_does_not_retry_missing_key() -> None:
     with pytest.raises(NeedsKeyException):
         call_llm_with_retry(cast(Model, fake), "hi", max_retries=2, retry_delay=0)
     assert fake.calls == 1
+
+
+def test_call_llm_with_retry_passes_schema_and_attachments(tmp_path: Any) -> None:
+    from pathlib import Path
+
+    from llm.models import Attachment
+
+    class RecordingModel:
+        def __init__(self) -> None:
+            self.kwargs: dict[str, Any] = {}
+
+        def prompt(self, prompt: str, **kwargs: Any) -> FakeResponse:
+            self.kwargs = kwargs
+            return FakeResponse()
+
+    image = Path(str(tmp_path)) / "img.png"
+    image.write_bytes(b"png")
+    attachment = Attachment(path=str(image))
+    schema: dict[str, Any] = {"type": "object"}
+    fake = RecordingModel()
+
+    result = call_llm_with_retry(
+        cast(Model, fake),
+        "hi",
+        attachments=[attachment],
+        schema=schema,
+    )
+    assert result == "ok"
+    assert fake.kwargs["schema"] == schema
+    assert fake.kwargs["attachments"] == [attachment]

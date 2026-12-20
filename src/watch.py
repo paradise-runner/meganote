@@ -3,6 +3,7 @@ import socket
 import time
 
 from src.config import DEFAULT_SUPERNOTE_IP, DEFAULT_SUPERNOTE_PORT, Settings
+from src.obsidian import export_notes_to_obsidian
 from src.sync import process_synced_files_from_supernote
 
 logger = logging.getLogger("meganote.watch")
@@ -48,6 +49,11 @@ def watch_for_supernote(settings: Settings) -> None:
                         logger.info("Successfully synced %s files.", len(synced_files))
                     else:
                         logger.info("Sync completed. No new or updated files found.")
+                    if settings.obsidian_path:
+                        result = export_notes_to_obsidian(settings, synced_files)
+                        logger.info(
+                            "Exported %s notes to Obsidian.", result.files_synced
+                        )
                     last_sync_time = time.time()
                 except Exception:
                     logger.exception("Error during sync process")

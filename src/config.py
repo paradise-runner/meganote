@@ -21,3 +21,5 @@ class Settings:
     ignore_dirs: tuple[str, ...] = ()
     delay_hours: float = 1.0
     check_interval: int = 60
+    obsidian_path: str = ""
+    obsidian_folder: str = "Supernote"
