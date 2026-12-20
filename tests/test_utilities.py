@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from src.utilities import (
+from meganote.utilities import (
     clean_text,
     similarity_percent,
     filter_out_unsynced_files,
@@ -80,3 +80,7 @@ def test_filter_out_unsynced_files_preserves_folders_with_root(tmp_path: Path) -
         synced_root=str(data),
     )
     assert [Path(p).relative_to(images).as_posix() for p in synced] == ["B/note_0.png"]
+
+
+def test_clean_text_maps_blank_page_responses_to_empty() -> None:
+    assert clean_text("No text found — the image appears to be blank.") == ""

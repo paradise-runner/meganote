@@ -61,6 +61,11 @@ def clean_text(text: str, newline_replacement: bool = True) -> str:
     else:
         text = re.sub(r"[^\S\n]+", " ", text)
         text = "\n".join(line.strip() for line in text.split("\n")).strip()
+    if re.match(
+        r"^(no text found|blank page|there is no text|the image appears to be blank)",
+        text,
+    ):
+        return ""
     return text
 
 

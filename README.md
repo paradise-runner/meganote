@@ -2,173 +2,145 @@
 
 <img src="meganote.jpg" alt="drawing" width="200"/>
 
-MegaNote is a utility that syncs handwritten notes from your Supernote device and extracts text using advanced LLMs (Large Language Models).
+MegaNote syncs handwritten notes from your Supernote device over WiFi, converts them to images, extracts text with LLMs, and exports markdown to Obsidian.
 
 ## ✨ Features
 
-- **🧠 Local First AI**: Use your computer to get your work done, no cloud provider in your way. No data privacy concerns.
-- **🔄 Sync from Supernote**: Automatically sync your .note files from a Supernote device over WiFi
-- **📊 Text Extraction**: Convert handwritten notes to text using state-of-the-art LLMs
-- **📝 Obsidian Integration**: Sync your processed notes directly to your Obsidian vault
-- **💻 Command-line Interface**: Simple command-line tools for automation and control
+- **Sync from Supernote**: Pull `.note` files over WiFi and convert all pages to PNG
+- **Incremental state**: Manifest tracks note checksums, conversion status, extraction cache, and vault exports, so unchanged notes are not re-downloaded, re-converted, or re-extracted
+- **Text extraction**: State-of-the-art vision LLMs with concurrency, per-provider rate limiting, retries honoring `Retry-After`, and token/cost summaries
+- **Golden evaluation**: CER/WER scoring on a committed dataset with offline baselines and a CI regression gate
+- **Obsidian integration**: Folder-preserving markdown export with front-matter, unchanged detection, and conflict copies instead of clobbering edits
+- **CLI + diagnostics**: Real subcommands, TOML config file, `--data-dir`, `--dry-run`, `--force`, `--max-cost`, and `meganote doctor`
 
-## ⚠️ Warning ⚠️
-- In order for this tool to work, you need to set your Supernote device to allow [access over WiFi](https://support.supernote.com/en_US/Tools-Features/wi-fi-transfer) when you want to sync notes.
+## ⚠️ Warning
+
+- To sync from the device, enable WiFi transfer on the Supernote (Tools → Wi-Fi transfer).
+- The default model is `deepseek-flash`, which sends note images to the DeepSeek API. For local-only extraction use `--image-llm-model gemma3:12b` with Ollama.
 
 ## 🧰 Requirements
 
-- Hardware and Software Requirements
-   - Supernote device (A5X, A6X, A6X Pro, or A6X Pro 2)
-   - Default extraction uses the DeepSeek API (`deepseek-flash`), so no GPU is required
-      - For local extraction, use `--image-llm-model gemma3:12b` (requires ~16GB RAM/VRAM) or `gemma3:4b` (~8GB VRAM)
-- `uv` (Ultraviolet) package manager
+- Supernote device (A5X, A6X, A6X Pro, or A6X Pro 2)
+- `uv` package manager
 - Network connectivity between your computer and Supernote
+- A DeepSeek API key (default), or a local Ollama install (e.g. `gemma3:12b`, ~16GB RAM/VRAM)
 
+### Cost 💸
 
-### Cost 💸 
-- Default configuration uses the DeepSeek API and bills per token.
-   - Ollama models can be run locally for free (e.g. `--image-llm-model gemma3:12b`).
+- Default `deepseek-flash` bills per token; runs print tokens and estimated cost, and `--max-cost USD` stops extraction when the estimate reaches the limit.
+- Local Ollama models are free (`--image-llm-model gemma3:12b`).
 
 ## 🚀 Installation
 
-1. Clone this repository:
-   ```
-   git clone https://github.com/paradise-runner/meganote.git
-   cd meganote
-   ```
+```bash
+git clone https://github.com/paradise-runner/meganote.git
+cd meganote
+uv sync
+```
 
-2. Install UV package installer (recommended over pip):
-   ```
-   curl -sSf https://install.ultraviolet.rs | sh
-   ```
+Configure LLM access:
 
-3. Install Ollama (if you want to use local models):
-   ```
-   # For MacOS
-   brew install ollama/tap/ollama
-   ```
-   ```
-   # For Linux
-   curl -sSfL https://ollama.com/download.sh | sh
-   ```
-   ```
-   # For Windows
-   # Download the installer from https://ollama.com/download
-   ```
+```bash
+# DeepSeek (default)
+export DEEPSEEK_API_KEY=...
+# or store it in llm's key store:
+uv run llm keys set deepseek
 
-4. Install dependencies using UV:
-   ```
-   uv sync
-   ```
+# Local Ollama alternative
+ollama pull gemma3:12b
+```
 
-5. Configure your LLM API access:
-
-   **For DeepSeek (default):**
-   ```
-   export DEEPSEEK_API_KEY=...
-   # or store it in llm's key store:
-   uv run llm keys set deepseek
-   ```
-
-   **For Ollama models:**
-   ```
-   # Ensure Ollama is installed (https://ollama.com/)
-   # Pull models you want to use
-   ollama pull gemma3:12b
-   ```
+You can also install the CLI: `uv tool install .` then run `meganote ...`.
 
 ## 🔍 Usage
 
-### Basic Usage
-
-To sync new notes from your Supernote and extract text:
-
-```
-uv run main.py --operation sync --supernote-ip 192.168.1.139 --supernote-port 8089
-```
-
-### 🛠️ Command-Line Options
-
-The tool offers several command-line options for different operations:
-
-- `--operation`: Specify the operation to perform:
-  - `sync`: Sync files from Supernote and extract text
-  - `pull`: Only sync files from the Supernote (no processing)
-  - `extract`: Extract text from images
-  - `test-img`: Test LLM image evaluation
-  - `watch`: Continuously monitor for Supernote and sync when available
-  - `note-to-png`: Convert .note files to PNG format
-- `--fresh-data`: Fetch fresh data directly from your Supernote device (legacy option)
-- `--file`: Specify a single file to process (useful for testing)
-- `--supernote-ip`: Specify your Supernote's IP address (default: 192.168.1.139)
-- `--supernote-port`: Specify your Supernote's port number (default: 8089)
-- `--image-llm-model`: Specify the LLM model for text extraction (default: deepseek-flash)
-- `--ignore-dirs`: Comma-separated list of directories to ignore (default: "Work")
-- `--delay-hours`: Hours to wait between sync operations in watch mode (default: 1.0)
-- `--check-interval`: Seconds between checking for Supernote availability in watch mode (default: 60)
-- `--obsidian-path`: Sync notes into this Obsidian vault (also auto-exports after `sync` and `watch`)
-- `--obsidian-folder`: Folder inside the Obsidian vault (default: "Supernote")
-
-### 📋 Common Usage Examples
-
-**Sync new notes and extract text:**
-```
-uv run main.py --operation sync
+```bash
+uv run meganote doctor                       # check folders, model key, device reachability
+uv run meganote sync                         # pull + convert + extract
+uv run meganote sync --obsidian-path ~/vault # also export markdown to Obsidian
+uv run meganote pull                         # pull + convert only
+uv run meganote extract --dry-run            # preview local extraction
+uv run meganote extract --max-cost 0.05      # cap estimated spend
+uv run meganote note-to-png
+uv run meganote obsidian --obsidian-path ~/vault --obsidian-folder Supernote
+uv run meganote watch --delay-hours 2 --check-interval 120
+uv run meganote eval --offline               # score committed baselines (no API call)
+uv run meganote eval --save-baseline         # live eval and update golden baselines
 ```
 
-**Sync notes from a specific Supernote IP address:**
-```
-uv run main.py --operation sync --supernote-ip 192.168.0.123
+Common flags on subcommands:
+
+- `--data-dir DIR`: base directory for `data/`, `images/`, `notes/`, and default state file
+- `--config FILE`: TOML config file (defaults to `meganote.toml` in the current directory)
+- `--image-llm-model MODEL`: extraction model (default `deepseek-flash`)
+- `--state-file FILE`: manifest path (default `.meganote_state.json` under data dir/cwd)
+- `--force`: bypass download/extraction caches and re-process
+- `--dry-run`: log planned work without writing files or calling models
+- `--max-cost USD`: stop extraction once estimated cost reaches the limit
+- `--workers N`: concurrent extraction workers (default 4; `--max-cost` forces serial)
+- `--ignore-dirs "Work,Private"`, `--supernote-ip`, `--supernote-port`
+- `--obsidian-path`, `--obsidian-folder`
+- `--verbose`, `--quiet`
+
+Example `meganote.toml`:
+
+```toml
+image_llm_model = "deepseek-flash"
+data_folder = "data"
+ignore_dirs = ["Work"]
+max_workers = 4
+obsidian_path = "/Users/me/vault"
+obsidian_folder = "Supernote"
 ```
 
-**Only pull files from the Supernote (without processing):**
-```
-uv run main.py --operation pull
+Output directories: raw notes in `data/`, page images in `images/`, extracted text in `notes/`, state in `.meganote_state.json`.
+
+### Incremental behavior
+
+The manifest tracks device metadata/checksums, converted page status, per-page image hashes with model+prompt for extraction cache, and vault export hashes. Deleted notes are pruned from local folders; `--force` rebuilds.
+
+### Obsidian export
+
+Generated markdown lives under the configured vault folder with front-matter:
+
+```markdown
+---
+source: Sub/20250325_174628.note
+page: 0
+model: deepseek-flash
+extracted: 2026-12-20T12:00:00+00:00
+---
 ```
 
-**Extract text from existing local data (no fresh sync):**
-```
-uv run main.py --operation extract
+Unchanged files are skipped. If a generated file was edited in Obsidian, MegaNote leaves it untouched and writes `note.conflict-<hash>.md` with the new generated copy.
+
+## Evaluation
+
+Golden dataset lives in `golden/` (`cases.json`, images, expected text) and is scored with normalized character error rate (CER) and word error rate (WER):
+
+```bash
+uv run meganote eval --offline          # committed baselines, used in CI
+uv run meganote eval                    # live model run
+uv run meganote eval --max-cer 0.05 --max-wer 0.05
 ```
 
-**Test LLM image evaluation with a specific file:**
-```
-uv run main.py --operation test-img --file my_note.png
+Thresholds default to 15% CER/WER; the command exits non-zero if any case exceeds them. Reference extraction prompt: `extract text from the handwriting and only return the text`.
+
+| Model | Golden cases | CER | WER |
+|-------|--------------|-----|-----|
+| deepseek-flash (1214) | 3/3 | 0.0% | 0.0% |
+
+Add real notes under `golden/<case>/` and register them in `golden/cases.json` to expand coverage.
+
+## Development
+
+```bash
+uv sync
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
+uv run pytest
+uv run meganote eval --offline
 ```
 
-**Watch for Supernote device and automatically sync:**
-```
-uv run main.py --operation watch --delay-hours 2 --check-interval 120
-```
-
-**Convert .note files to PNG format:**
-```
-uv run main.py --operation note-to-png
-```
-
-**Sync notes to an Obsidian vault (converts .txt files to markdown):**
-```
-uv run main.py --operation obsidian --obsidian-path /path/to/obsidian/vault
-```
-
-**Sync notes to a custom folder in an Obsidian vault:**
-```
-uv run main.py --operation obsidian --obsidian-path /path/to/obsidian/vault --obsidian-folder "My Supernote Notes"
-```
-
-Output files will be stored in the following directories:
-- 📂 Raw files from Supernote: `data/`
-- 🖼️ Extracted images: `images/`
-- 📄 Processed text notes: `notes/`
-
-## Open Source AI Model Ranking at Text Extraction
-### Prompt: 
-`extract the handwriting and correct spelling`
-| Model Name | Text Extraction Quality |
-|-----------|-------------------------|
-| gemini-2.5-pro-exp-03-25 | 100% |
-| gemma3:12b | 94.46% |
-| gemma3:4b | 94.02% |
-| llama3.2-vision:11b | 4.35% |
-| openrouter/qwen/qwen2.5-vl-32b-instruct:free | 61.83% |
-| openrouter/qwen/qwen2.5-vl-72b-instruct:free | 100% |
+Note: `uv run main.py ...` remains as a compatibility shim for `meganote`.

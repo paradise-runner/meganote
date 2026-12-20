@@ -1,26 +1,28 @@
 import concurrent.futures
-import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import tempfile
 from typing import Any, Optional, Sequence
 
 import requests
 from supernotelib.cmds.supernote_tool import convert_to_png
 from supernotelib.parser import load_notebook
 
-from src.config import (
+from meganote.config import (
     DEFAULT_HTTP_TIMEOUT_SECONDS,
     DEFAULT_SUPERNOTE_IP,
     DEFAULT_SUPERNOTE_PORT,
     Settings,
 )
-from src.errors import ConversionError, DownloadError, SupernoteError
-from src.utilities import ConversionArgs, filter_out_unsynced_files
+from meganote.errors import ConversionError, DownloadError, SupernoteError
+from meganote.state import Manifest, load_manifest, sha256_file
+from meganote.utilities import ConversionArgs, filter_out_unsynced_files
 
 logger = logging.getLogger(__name__)
+_SESSION = requests.Session()
 
 
 def get_supernote_url(
@@ -46,7 +48,7 @@ def get_supernote_json(response_text: str) -> dict[str, Any]:
 
 
 def get_supernote_data(url: str) -> dict[str, Any]:
-    response = requests.get(
+    response = _SESSION.get(
         url,
         headers={"Content-Type": "application/json"},
         timeout=DEFAULT_HTTP_TIMEOUT_SECONDS,
@@ -115,9 +117,23 @@ def _safe_join(root: str, relative_path: str) -> str:
     return candidate
 
 
+def note_rel_key(note: dict[str, Any]) -> str:
+    """Folder-relative normalized path for a device note entry."""
+    return note["uri"].replace("/Note", "").lstrip("/").replace("\\", "/")
+
+
+def _remote_signature(note: dict[str, Any]) -> str:
+    """Return a device-provided change signature when available, else empty."""
+    fields = ("md5", "checksum", "sha256", "hash", "lastModified", "size")
+    present = {field: note[field] for field in fields if note.get(field) is not None}
+    if not present:
+        return ""
+    return ",".join(f"{key}={present[key]}" for key in sorted(present))
+
+
 def download_file(url: str, file_path: str) -> None:
     logger.info("Downloading %s to %s", url, file_path)
-    response = requests.get(url, stream=True, timeout=DEFAULT_HTTP_TIMEOUT_SECONDS)
+    response = _SESSION.get(url, stream=True, timeout=DEFAULT_HTTP_TIMEOUT_SECONDS)
     if response.status_code != 200:
         raise DownloadError(
             f"Failed to download {url}: {response.status_code} - {response.text}"
@@ -129,11 +145,7 @@ def download_file(url: str, file_path: str) -> None:
 
 def calculate_sha256(file_path: str) -> str:
     """Calculate the SHA256 checksum of a file."""
-    sha256_hash = hashlib.sha256()
-    with open(file_path, "rb") as f:
-        for byte_block in iter(lambda: f.read(4096), b""):
-            sha256_hash.update(byte_block)
-    return sha256_hash.hexdigest()
+    return sha256_file(file_path)
 
 
 def sync_notes_files(
@@ -141,52 +153,132 @@ def sync_notes_files(
     data_folder: str = "data",
     ip: str = DEFAULT_SUPERNOTE_IP,
     port: int = DEFAULT_SUPERNOTE_PORT,
+    manifest: Optional[Manifest] = None,
+    force: bool = False,
+    dry_run: bool = False,
 ) -> list[str]:
     os.makedirs(data_folder, exist_ok=True)
-
-    tmp_folder = f"tmp_{data_folder}"
-    if os.path.exists(tmp_folder):
-        shutil.rmtree(tmp_folder)
-    os.makedirs(tmp_folder)
+    parent = os.path.dirname(os.path.abspath(data_folder)) or "."
+    tmp_folder = tempfile.mkdtemp(prefix="meganote_tmp_", dir=parent)
 
     _, url = get_supernote_url(ip, port)
-    downloaded_files: list[tuple[str, str]] = []
+    downloaded_files: list[tuple[str, str, str, str]] = []
     synced_files: list[str] = []
 
     try:
         for note in notes:
-            note_uri = note["uri"].replace("/Note", "")
-            tmp_note_path = _safe_join(tmp_folder, note_uri)
-            final_note_path = _safe_join(data_folder, note_uri)
+            rel_key = note_rel_key(note)
+            tmp_note_path = _safe_join(tmp_folder, rel_key)
+            final_note_path = _safe_join(data_folder, rel_key)
+            remote_sig = _remote_signature(note)
+            existing = manifest.notes.get(rel_key) if manifest else None
+
+            if (
+                not force
+                and existing
+                and remote_sig
+                and existing.get("remote") == remote_sig
+                and os.path.exists(final_note_path)
+            ):
+                logger.info("File unchanged (remote metadata): %s", final_note_path)
+                continue
+
+            if dry_run:
+                logger.info("Dry run: would download %s", final_note_path)
+                continue
+
             os.makedirs(os.path.dirname(tmp_note_path), exist_ok=True)
             try:
-                download_file(f"{url}{note_uri}", tmp_note_path)
+                download_file(f"{url}/{rel_key}", tmp_note_path)
             except DownloadError:
-                logger.exception("Skipping %s after download failure", note_uri)
+                logger.exception("Skipping %s after download failure", rel_key)
                 continue
-            downloaded_files.append((tmp_note_path, final_note_path))
+            downloaded_files.append(
+                (tmp_note_path, final_note_path, rel_key, remote_sig)
+            )
 
-        for tmp_path, final_path in downloaded_files:
+        for tmp_path, final_path, rel_key, remote_sig in downloaded_files:
+            checksum = calculate_sha256(tmp_path)
             if not os.path.exists(final_path):
                 os.makedirs(os.path.dirname(final_path), exist_ok=True)
                 shutil.move(tmp_path, final_path)
                 logger.info("New file added: %s", final_path)
                 synced_files.append(final_path)
             else:
-                tmp_checksum = calculate_sha256(tmp_path)
                 existing_checksum = calculate_sha256(final_path)
-                if tmp_checksum != existing_checksum:
+                if checksum != existing_checksum:
                     os.replace(tmp_path, final_path)
                     logger.info("Updated file: %s", final_path)
                     synced_files.append(final_path)
                 else:
                     os.remove(tmp_path)
                     logger.info("File unchanged: %s", final_path)
+                    if force:
+                        synced_files.append(final_path)
+            if manifest is not None:
+                entry = {"checksum": checksum, "remote": remote_sig}
+                if (
+                    existing
+                    and existing.get("checksum") == checksum
+                    and existing.get("converted") == checksum
+                ):
+                    entry["converted"] = checksum
+                manifest.notes[rel_key] = entry
     finally:
-        if os.path.exists(tmp_folder):
-            shutil.rmtree(tmp_folder)
+        shutil.rmtree(tmp_folder, ignore_errors=True)
 
     return synced_files
+
+
+def _remove_related_pages(
+    folder: str, rel_dir: str, base_name: str, extensions: tuple[str, ...]
+) -> list[str]:
+    target_dir = os.path.join(folder, rel_dir) if rel_dir else folder
+    if not os.path.isdir(target_dir):
+        return []
+    pattern = re.compile(
+        rf"^{re.escape(base_name)}(?:_\d+)?(?:{'|'.join(extensions)})$"
+    )
+    removed: list[str] = []
+    for name in sorted(os.listdir(target_dir)):
+        if pattern.match(name):
+            path = os.path.join(target_dir, name)
+            if os.path.isfile(path):
+                os.remove(path)
+                removed.append(path)
+    return removed
+
+
+def prune_deleted_notes(
+    settings: Settings, remote_rel_keys: set[str], manifest: Manifest
+) -> list[str]:
+    """Remove local files for notes no longer present on the device."""
+    removed: list[str] = []
+    for rel_key in sorted(set(manifest.notes) - remote_rel_keys):
+        top_level = rel_key.split("/")[0]
+        if top_level in settings.ignore_dirs:
+            continue
+        data_path = os.path.join(settings.data_folder, rel_key)
+        if os.path.exists(data_path):
+            os.remove(data_path)
+            removed.append(data_path)
+        rel_no_ext = os.path.splitext(rel_key)[0]
+        rel_dir = os.path.dirname(rel_no_ext)
+        base_name = os.path.basename(rel_no_ext)
+        for img in _remove_related_pages(
+            settings.images_folder, rel_dir, base_name, (".png",)
+        ):
+            removed.append(img)
+            cache_key = os.path.relpath(img, settings.images_folder).replace(
+                os.sep, "/"
+            )
+            manifest.extractions.pop(cache_key, None)
+        removed.extend(
+            _remove_related_pages(settings.notes_folder, rel_dir, base_name, (".txt",))
+        )
+        manifest.notes.pop(rel_key, None)
+        logger.info("Pruned deleted note: %s", rel_key)
+    return removed
 
 
 def convert_single_note_to_png(note_file: str, output_folder: str) -> None:
@@ -251,20 +343,44 @@ def convert_notes_to_png(
 
 
 def refresh_local_from_supernote(settings: Settings) -> list[str]:
+    manifest = load_manifest(settings)
     notes_data = walk_supernote(
         ip=settings.supernote_ip,
         port=settings.supernote_port,
         ignore_dirs=settings.ignore_dirs,
     )
+    remote_keys = {note_rel_key(note) for note in notes_data}
     synced_files = sync_notes_files(
         notes_data,
         data_folder=settings.data_folder,
         ip=settings.supernote_ip,
         port=settings.supernote_port,
+        manifest=manifest,
+        force=settings.force,
+        dry_run=settings.dry_run,
     )
-    convert_notes_to_png(
+    if settings.dry_run:
+        return synced_files
+
+    prune_deleted_notes(settings, remote_keys, manifest)
+
+    pending_rels = [
+        rel
+        for rel, entry in manifest.notes.items()
+        if settings.force or entry.get("converted") != entry.get("checksum")
+    ]
+    pending_paths = [os.path.join(settings.data_folder, rel) for rel in pending_rels]
+    converted_files = convert_notes_to_png(
         input_folder=settings.data_folder,
         output_folder=settings.images_folder,
-        synced_files=synced_files,
+        synced_files=pending_paths,
     )
+    for converted in converted_files:
+        rel = os.path.relpath(converted, settings.data_folder).replace(os.sep, "/")
+        entry = manifest.notes.get(rel)
+        if entry is not None and "checksum" in entry:
+            entry["converted"] = entry["checksum"]
+        if converted not in synced_files:
+            synced_files.append(converted)
+    manifest.save()
     return synced_files

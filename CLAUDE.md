@@ -1,77 +1,36 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for working in MegaNote, a Python CLI that syncs handwritten notes from Supernote devices and extracts text with local or API LLMs.
 
-## Project Overview
+## Commands
 
-MegaNote is a Python utility that syncs handwritten notes from Supernote devices and extracts text using local LLMs (Large Language Models). It's designed for local-first AI processing with no cloud dependencies.
+- Install: `uv sync`
+- Main CLI: `uv run meganote <command>` (`--help` per command)
+  - `doctor`, `sync`, `pull`, `extract`, `note-to-png`, `obsidian`, `watch`, `eval`
+- Tests: `uv run pytest`
+- Type check: `uv run ty check`
+- Lint/format: `uv run ruff check .` / `uv run ruff format --check .`
+- Offline eval gate: `uv run meganote eval --offline`
 
-## Key Commands
+## Architecture (src/meganote/)
 
-### Development
-- **Install dependencies**: `uv sync`
-- **Run the main CLI**: `uv run main.py [options]`
-- **Code formatting**: `ruff` (available as dependency)
+- `cli.py`: argparse subcommands, TOML config resolution, logging, dispatch, summaries
+- `config.py`: frozen `Settings`, defaults, model pricing, config loader, `--data-dir`
+- `supernote.py`: HTTP client (requests Session), device walk, safe downloads, manifest-aware sync, pruning, PNG conversion
+- `state.py`: JSON `Manifest` for notes/extraction cache/exports, atomic save
+- `llm_utils.py`: `llm` model loading, DeepSeek plugin registration, retries with `Retry-After`, provider rate limiter, token usage
+- `text_extraction.py`: cached, concurrent extraction with cost tracking and `--max-cost` guard
+- `eval.py`: golden dataset CER/WER scoring, offline baselines
+- `obsidian.py`: front-matter markdown export, unchanged detection, conflict copies
+- `sync.py`, `watch.py`: orchestration and polling
+- `doctor.py`: environment/device/model checks
+- `deepseek_llm.py`: registers `deepseek-flash` for `llm`
+- `errors.py`, `utilities.py`: error types and pure helpers
 
-### Primary Operations
-- **Full sync workflow**: `uv run main.py --operation sync`
-- **Pull files only**: `uv run main.py --operation pull`
-- **Extract text from existing images**: `uv run main.py --operation extract`
-- **Watch mode**: `uv run main.py --operation watch`
-- **Convert to PNG**: `uv run main.py --operation note-to-png`
-- **Sync to Obsidian**: `uv run main.py --operation obsidian --obsidian-path /path/to/vault`
+## Behavior notes
 
-### Model Configuration
-- **Default image extraction model**: `deepseek-flash` (DeepSeek API, requires `DEEPSEEK_API_KEY` or `llm keys set deepseek`)
-- **Local alternative**: `gemma3:12b` (requires ~16GB RAM/VRAM) or `gemma3:4b` (~8GB VRAM)
-- **Override model**: `--image-llm-model MODEL_NAME`
-
-## Architecture
-
-### Core Processing Pipeline
-1. **Sync**: `src/supernote.py` - Connects to Supernote device via WiFi, downloads .note files
-2. **Convert**: `src/supernote.py` - Converts .note files to PNG images using supernotelib
-3. **Extract**: `src/text_extraction.py` - Uses LLMs to extract text from PNG images
-5. **Export**: `src/obsidian.py` - Syncs processed notes to Obsidian vaults
-
-### Key Modules
-- **main.py**: CLI entry point with argument parsing
-- **src/sync.py**: Orchestrates the full sync workflow
-- **src/llm_utils.py**: Centralized LLM interaction with retry logic and rate limiting
-- **src/utilities.py**: Helper functions for file filtering and text processing
-- **src/watch.py**: Continuous monitoring for Supernote device availability
-
-### Data Flow
-- **Raw notes**: `data/` (original .note files from Supernote)
-- **Images**: `images/` (PNG conversions of notes)
-- **Processed text**: `notes/` (extracted text files)
-
-### LLM Integration
-- Uses `llm` library for model abstraction
-- Supports Ollama for local models (primary use case)
-- Rate limiting implemented for cloud-based models
-- Text extraction prompt: "transcribe the text in the image as accurately as possible into markdown format without any extra text or formatting in the response"
-
-### Supernote Device Integration
-- Connects via WiFi on default IP 192.168.1.139:8089
-- Uses supernotelib for .note file parsing and PNG conversion
-- Implements checksum-based sync to avoid unnecessary transfers
-- Supports directory filtering with `--ignore-dirs`
-
-## Development Notes
-
-### Dependencies
-- **UV package manager** (preferred over pip)
-- **Ollama** for local LLM hosting
-- **supernotelib** for Supernote file handling
-- **llm library** for model abstraction
-
-### Configuration
-- No package.json (Python project)
-- Dependencies defined in pyproject.toml
-- Default models optimized for local execution on M1 Macs with 16GB RAM
-
-### Testing
-- LLM evaluation framework in `src/text_extraction.py`
-- Model comparison utilities for testing text extraction quality
-- Test images stored in `test_images/`
+- Default extraction model: `deepseek-flash` (requires `DEEPSEEK_API_KEY` or `llm keys set deepseek`); local alternative `gemma3:12b`.
+- State lives in `.meganote_state.json` (under `--data-dir` when provided): download/conversion/extraction caches and Obsidian export hashes.
+- Extraction prompt constant: `EXTRACTION_PROMPT` in `config.py`; part of extraction cache key.
+- Golden evaluation fixtures/baselines live in `golden/`; CI runs offline eval plus optional live eval when `DEEPSEEK_API_KEY` secret exists.
+- `main.py` is a thin compatibility shim over `meganote.cli`.

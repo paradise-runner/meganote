@@ -15,3 +15,14 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ty check
       - run: uv run pytest
+      - name: Offline eval regression gate
+        run: uv run meganote eval --offline --quiet
+      - name: Live eval (when DEEPSEEK_API_KEY secret is configured)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          if [ -n "$DEEPSEEK_API_KEY" ]; then
+            uv run meganote eval --quiet
+          else
+            echo "Skipping live eval: DEEPSEEK_API_KEY not configured"
+          fi

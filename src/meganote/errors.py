@@ -16,3 +16,7 @@ class ConversionError(MeganoteError):
 
 class ModelError(MeganoteError):
     """Failed to load or call an LLM model."""
+
+
+class CostLimitExceeded(MeganoteError):
+    """Estimated run cost exceeded the configured --max-cost limit."""

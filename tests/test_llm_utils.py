@@ -4,8 +4,8 @@ import pytest
 from llm.errors import NeedsKeyException
 from llm.models import Model
 
-from src.errors import ModelError
-from src.llm_utils import (
+from meganote.errors import ModelError
+from meganote.llm_utils import (
     call_llm_with_retry,
     get_llm_model,
     model_rate_limit_delay,
@@ -90,3 +90,55 @@ def test_call_llm_with_retry_passes_schema_and_attachments(tmp_path: Any) -> Non
     assert result == "ok"
     assert fake.kwargs["schema"] == schema
     assert fake.kwargs["attachments"] == [attachment]
+
+
+def test_call_llm_with_usage_returns_tokens() -> None:
+    from types import SimpleNamespace
+
+    from meganote.llm_utils import call_llm_with_usage
+
+    class UsageResponse(FakeResponse):
+        def usage(self) -> Any:
+            return SimpleNamespace(input=10, output=5)
+
+    class UsageModel:
+        def prompt(self, prompt: str, **kwargs: Any) -> UsageResponse:
+            return UsageResponse()
+
+    result = call_llm_with_usage(cast(Model, UsageModel()), "hi")
+    assert result.text == "ok"
+    assert result.input_tokens == 10
+    assert result.output_tokens == 5
+
+
+def test_provider_rate_limiter_spaces_calls_by_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from meganote import llm_utils
+
+    clock = {"now": 0.0}
+    sleeps: list[float] = []
+
+    def fake_monotonic() -> float:
+        return clock["now"]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["now"] += seconds
+
+    monkeypatch.setattr(llm_utils.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(llm_utils.time, "sleep", fake_sleep)
+    limiter = llm_utils.ProviderRateLimiter()
+    limiter.wait("provider", 30)
+    limiter.wait("provider", 30)
+    limiter.wait("provider", 30)
+    assert sleeps == [30, 30]
+
+
+def test_retry_delay_honors_retry_after_header() -> None:
+    from types import SimpleNamespace
+
+    from meganote.llm_utils import _retry_delay_seconds
+
+    error = SimpleNamespace(response=SimpleNamespace(headers={"retry-after": "2"}))
+    assert _retry_delay_seconds(cast(Exception, error), 45) == 2.0

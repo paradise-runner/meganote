@@ -20,3 +20,6 @@ notes/
 supernote.json
 # Tool caches
 .pytest_cache/
+
+# MegaNote runtime state
+.meganote_state.json

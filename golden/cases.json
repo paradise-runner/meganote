@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {
+      "name": "first_note",
+      "images": ["first_note/image.png"],
+      "expected": "first_note/expected.txt"
+    },
+    {
+      "name": "blank_page",
+      "images": ["blank_page/image.png"],
+      "expected": "blank_page/expected.txt"
+    },
+    {
+      "name": "multi_page",
+      "images": ["first_note/image.png", "blank_page/image.png"],
+      "expected": "first_note/expected.txt"
+    }
+  ]
+}
